@@ -1,0 +1,11 @@
+[workspace]
+members = [
+    "programs/solana-payment-infrastructure-v2"
+]
+resolver = "2"
+
+[profile.release]
+overflow-checks = true
+lto = "fat"
+codegen-units = 1
+panic = "abort"
