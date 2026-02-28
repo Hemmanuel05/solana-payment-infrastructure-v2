@@ -1,13 +1,21 @@
 [package]
 name = "solana-payment-infrastructure-v2"
 version = "0.1.0"
-description = "High-performance Solana payment infrastructure"
+description = "High performance Solana payment infrastructure"
 edition = "2021"
 
 [lib]
 crate-type = ["cdylib", "lib"]
 name = "solana_payment_infrastructure_v2"
 
+[features]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+cpi = ["no-entrypoint"]
+default = []
+
 [dependencies]
 anchor-lang = "0.29.0"
 anchor-spl = "0.29.0"
+solana-program = "1.17.0"
