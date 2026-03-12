@@ -1,33 +1,32 @@
 use anchor_lang::prelude::*;
 use crate::state::*;
-use crate::constants::*;
+
+pub fn handler(ctx: Context<Initialize>, fee_bps: u16) -> Result<()> {
+    let config = &mut ctx.accounts.config;
+    config.admin = ctx.accounts.admin.key();
+    config.treasury = ctx.accounts.treasury.key();
+    config.fee_bps = fee_bps;
+    config.paused = false;
+    config.bump = *ctx.bumps.get("config").unwrap();
+    Ok(())
+}
 
 #[derive(Accounts)]
-#[instruction(name: String)]
-pub struct InitializeMerchant<'info> {
+pub struct Initialize<'info> {
     #[account(mut)]
-    pub owner: Signer<'info>,
+    pub admin: Signer<'info>,
+
+    /// CHECK: This is safe as it's just a treasury address used for fee collection
+    pub treasury: AccountInfo<'info>,
 
     #[account(
         init,
-        payer = owner,
-        space = 8 + Merchant::LEN,
-        seeds = [SEED_MERCHANT, owner.key().as_ref()],
+        payer = admin,
+        space = GlobalConfig::SIZE,
+        seeds = [b"global_config"],
         bump
     )]
-    pub merchant: Account<'info, Merchant>,
+    pub config: Account<'info, GlobalConfig>,
 
     pub system_program: Program<'info, System>,
-}
-
-pub fn handle_initialize_merchant(ctx: Context<InitializeMerchant>, name: String) -> Result<()> {
-    let merchant = &mut ctx.accounts.merchant;
-    merchant.owner = ctx.accounts.owner.key();
-    merchant.name = name;
-    merchant.total_payments = 0;
-    merchant.is_active = true;
-    merchant.bump = ctx.bumps.merchant;
-    
-    msg!("Merchant account initialized for: {}", merchant.name);
-    Ok(())
 }
