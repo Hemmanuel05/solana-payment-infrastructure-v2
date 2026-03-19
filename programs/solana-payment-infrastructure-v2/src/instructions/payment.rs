@@ -5,45 +5,98 @@ use crate::errors::PaymentError;
 use crate::events::PaymentProcessed;
 
 #[derive(Accounts)]
+#[instruction(amount: u64, reference_id: String)]
 pub struct ProcessPayment<'info> {
     #[account(mut)]
-    pub payer: Signer<'info>,
-    /// CHECK: Merchant receiver account
+    pub sender: Signer<'info>,
+
+    /// CHECK: Recipient of the payment
     #[account(mut)]
-    pub merchant_receiver: AccountInfo<'info>,
+    pub recipient: AccountInfo<'info>,
+
     #[account(
-        seeds = [b"merchant", merchant_receiver.key().as_ref()],
-        bump = merchant_state.bump
+        seeds = [b"global-config"],
+        bump = config.bump,
     )]
-    pub merchant_state: Account<'info, MerchantState>,
+    pub config: Account<'info, GlobalConfig>,
+
+    /// CHECK: Treasury account from config
+    #[account(
+        mut,
+        address = config.treasury
+    )]
+    pub treasury: AccountInfo<'info>,
+
+    #[account(
+        init,
+        payer = sender,
+        space = 8 + 32 + 32 + 8 + 8 + 1 + 8 + (4 + reference_id.len()) + 1,
+        seeds = [b"payment", reference_id.as_bytes()],
+        bump
+    )]
+    pub payment_record: Account<'info, PaymentRecord>,
+
     pub system_program: Program<'info, System>,
-    pub rent: Sysvar<'info, Rent>,
 }
 
-/// Processes the transfer of SOL and emits an event for downstream indexing
-pub fn handler(ctx: Context<ProcessPayment>, amount: u64, reference_id: u64) -> Result<()> {
+pub fn process_payment(ctx: Context<ProcessPayment>, amount: u64, reference_id: String) -> Result<()> {
+    let config = &ctx.accounts.config;
+    
     require!(amount > 0, PaymentError::InvalidAmount);
-
-    let ix = system_instruction::transfer(
-        &ctx.accounts.payer.key(),
-        &ctx.accounts.merchant_receiver.key(),
-        amount,
+    require!(
+        reference_id.len() <= PaymentRecord::MAX_REFERENCE_LENGTH, 
+        PaymentError::ReferenceTooLong
     );
 
+    let fee = config.calculate_fee(amount);
+    let net_amount = amount.checked_sub(fee).ok_or(PaymentError::Overflow)?;
+
+    // Transfer fee to treasury
+    if fee > 0 {
+        invoke(
+            &system_instruction::transfer(
+                ctx.accounts.sender.key,
+                ctx.accounts.treasury.key,
+                fee,
+            ),
+            &[
+                ctx.accounts.sender.to_account_info(),
+                ctx.accounts.treasury.to_account_info(),
+                ctx.accounts.system_program.to_account_info(),
+            ],
+        )?;
+    }
+
+    // Transfer net amount to recipient
     invoke(
-        &ix,
+        &system_instruction::transfer(
+            ctx.accounts.sender.key,
+            ctx.accounts.recipient.key,
+            net_amount,
+        ),
         &[
-            ctx.accounts.payer.to_account_info(),
-            ctx.accounts.merchant_receiver.to_account_info(),
+            ctx.accounts.sender.to_account_info(),
+            ctx.accounts.recipient.to_account_info(),
             ctx.accounts.system_program.to_account_info(),
         ],
     )?;
 
+    // Initialize record
+    let record = &mut ctx.accounts.payment_record;
+    record.sender = ctx.accounts.sender.key();
+    record.recipient = ctx.accounts.recipient.key();
+    record.amount = amount;
+    record.fee = fee;
+    record.status = PaymentStatus::Completed;
+    record.timestamp = Clock::get()?.unix_timestamp;
+    record.reference_id = reference_id.clone();
+    record.bump = ctx.bumps.payment_record;
+
     emit!(PaymentProcessed {
-        payer: ctx.accounts.payer.key(),
-        merchant: ctx.accounts.merchant_receiver.key(),
-        amount,
-        timestamp: Clock::get()?.unix_timestamp,
+        sender: record.sender,
+        recipient: record.recipient,
+        amount: record.amount,
+        fee: record.fee,
         reference_id,
     });
 
